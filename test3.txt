@@ -1,0 +1,6 @@
+sht(0,0,0){SHIFT}
+[main]
+ldi(1,3,1)
+orp(0,1,5)
+gmp(0,0,0){return}
+[STP]

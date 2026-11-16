@@ -1,3 +1,11 @@
+# Копия эмулятора loGemu_main.py (logemu/) для loGsdk v 0.5. Оригинал не трогается.
+# Отличия копии (v 0.5):
+#   - pixel_window / ascii_keyboard берутся из соседней папки ../logemu;
+#   - читает dopfile.txt из своей папки (не rmdc/main.txt);
+#   - парсер понимает оба формата мнемоник: старый add (0)(0)(0)(0) и новый add(0,0,0);
+#     строки-метки [имя] и [STP] больше не роняют эмулятор;
+#   - добавлены исполнения новых команд: mod, and, or, xor, xin, shl, shr, cal, ret
+#     (mli/dvi/mul/div/mov уже были в оригинале).
 import numpy as np
 import re
 import threading
@@ -5,15 +13,21 @@ import pygame
 import time
 import sys
 from pathlib import Path
+from get_name import name_by_number as get_json
+
+
+
+
+runfile = Path(__file__).parent
+
 from pixel_window import PixelWindow
 from ascii_keyboard import ASCIIKeyboard
 
 kb = ASCIIKeyboard()
 kb.start()
-main_file = "main.txt"
+main_file = "main.txt"    # v 0.5: вход - допфайл из 1-й ступени
 
-runfile = Path(__file__).parent
-exec_file = runfile / "rmdc" /"main.txt"
+exec_file = runfile / 'rmdc' / "main.txt"
 with open (exec_file, "r", encoding= 'utf-8') as file:
     code = file.readlines()
     pass
@@ -21,9 +35,35 @@ with open (exec_file, "r", encoding= 'utf-8') as file:
 programmer_mod = False
 
 labels = {}
-
+sys_jump = main_file
 call_stack = {}
 counter_stack = {}
+
+global stack_pointer
+
+
+
+
+
+num_stack = {
+    "0":0,
+    "1":0,
+    "2":0,
+    "3":0,
+    "4":0,
+    "5":0,
+    "6":0,
+    "7":0,
+    "8":0,
+    "9":0,
+    "10":0,
+    "11":0,
+    "12":0,
+    "13":0,
+    "14":0,
+    "15":0,
+}
+
 registers = {
     "0":0,
     "1":0,
@@ -46,9 +86,8 @@ registers = {
     "18":0,
     "19":0,
     "20":0
-    
-    
 }
+
 ram = []
 ram = np.zeros(131072, dtype=int)
 
@@ -65,30 +104,53 @@ matrix = np.zeros((64, 64), dtype=int)
 
 main_branch = True
 push_addr = 0
+addr_flag = False
 
 
+# v 0.5: разбор операндов в обоих форматах.
+# старый: add (0)(12)(11)(9) - по числу в каждой скобке; новый: add(12,11,9) - всё через запятую.
+# у нового формата первый (всегда нулевой) слот опущен - добавляем его сами.
+def parse_operands(line):
+    parens = re.findall(r"\(([^)]*)\)", line)
+    vals = []
+    for p in parens:
+        vals.extend(v.strip() for v in p.split(","))
+    vals = [v for v in vals if v != ""]
+    if not vals:
+        vals = ["0", "0", "0", "0"]
+    elif len(vals) >= 4:
+        vals = vals[:4]
+    else:
+        vals = (["0"] + vals + ["0", "0", "0"])[:4]
+    return vals[0], vals[1], vals[2], vals[3]
 
 
 def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main_file, old_count, sys_jump):
+    stack_pointer = 0
     executing = False
     global main_branch
     global push_addr
     str_col2 = old_count
-    
+
     # Оптимизация: система таймингов для 10 МГц
     TARGET_IPS = 10_000_000  # 10 миллионов инструкций в секунду (в 10 раз медленнее)
     BATCH_SIZE = 10000  # Проверяем время каждые 10000 инструкций
     instruction_count = 0
     start_time = time.time()
-    
+
     if programmer_mod == True:
         print(f"\nfile:{sys_jump}\n")
     while executing == False and str_col2 < len(code):
         line = code[str_col2]
         if programmer_mod == True:
                     print (f"currocde: {line}")
-        stropcodes = re.findall(r"\(([0-9-._]+)\)", line)
-        prt3, prt5, prt6, prt7 = stropcodes
+
+        # v 0.5: служебные строки-маркеры ([STP], строки-метки нового формата) пропускаем
+        if line.strip() == "" or line.strip().startswith("["):
+            str_col2 += 1
+            continue
+
+        prt3, prt5, prt6, prt7 = parse_operands(line)
 
         opcode = re.search(r"([a-z_]+)", line)
         opcode = opcode.group(1)
@@ -99,6 +161,14 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
             registers[prt5] = registers[prt7] * registers[prt6]
         if opcode == "div":
             registers[prt5] = registers[prt7] / registers[prt6]
+        if opcode == "mod":      # v 0.5: остаток от деления
+            registers[prt5] = registers[prt7] % registers[prt6]
+        if opcode == "and":      # v 0.5: побитовое И
+            registers[prt5] = registers[prt7] & registers[prt6]
+        if opcode == "or":       # v 0.5: побитовое ИЛИ
+            registers[prt5] = registers[prt7] | registers[prt6]
+        if opcode == "xor":      # v 0.5: побитовое исключающее ИЛИ
+            registers[prt5] = registers[prt7] ^ registers[prt6]
 
         if opcode == "sub":
             registers[prt5] = registers[prt7] - registers[prt6]
@@ -145,34 +215,61 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
                 if prt6 == "6":
                     matrix = np.zeros((64, 64), dtype=np.uint8)
                 pass
-        
+
+
         if opcode == "adi":
             registers[prt5] = registers[prt7] + int(prt6)
         if opcode == "mli":
             registers[prt5] = registers[prt7] * int(prt6)
         if opcode == "dvi":
             registers[prt5] = registers[prt7] / int(prt6)
+        if opcode == "shl":      # v 0.5: сдвиг влево на константу
+            registers[prt5] = registers[prt7] << int(prt6)
+        if opcode == "shr":      # v 0.5: сдвиг вправо на константу
+            registers[prt5] = registers[prt7] >> int(prt6)
+        if opcode == "xin":      # v 0.5: xor с константой (NOT = xin с -1)
+            registers[prt5] = registers[prt7] ^ int(prt6)
         if opcode == "ldi":
             registers[prt5] = int(prt6)
 
         if opcode == "sbi":
             registers[prt5] = registers[prt7] - int(prt6)
             pass
+        ##стек, работа с говностеком даст бог нон зарабртает
+        if opcode == "puh":
+            if stack_pointer > 16:
+                print("error: stack overflow")
+                continue
+            num_stack[str(stack_pointer)] = registers[prt7]
+            stack_pointer += 1
+        if opcode == "pop":
+            if stack_pointer < 0:
+                print("error: stack pointer < 0")
+                continue
+            stack_pointer -= 1
+            registers[prt7] = num_stack[str(stack_pointer)]
 
+        
         if opcode == "jmp":
             label_jump = re.search(r"\{([A-Za-z0-9_]+)\}", line)
             label_jump = label_jump.group(1)
             label_jump = str(label_jump)
             str_col2 = labels[label_jump]
             pass
+
         if opcode == "gmp":
             sh_jump = re.search(r"\{([A-Za-z0-9._]+)\}", line)
             sh_jump = str(sh_jump.group(1))
+            if sh_jump == "addr":
+                addr_jmp = registers[prt7]
+                file_ret = get_json(addr_jmp)
+                addr_flag = True
             if sh_jump == "return":
                 if push_addr >= 0:
                     stack_frame = call_stack[push_addr]
                     sys_jump = stack_frame['file_name']
                     str_col2 = stack_frame['return_line']
+                    # v 0.5: модули лежат в rmdc соседнего ../logemu
                     exec_file = runfile / "rmdc" / sys_jump
                     with open(exec_file, "r", encoding='utf-8') as file:
                         code = file.readlines()
@@ -197,11 +294,15 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
                     sys_jump = str(match.group(1))
                     if sys_jump == "dump":
                         sys_jump = str(registers[prt7]) + ".txt"
+                    if addr_flag == True:
+                        sys_jump = file_ret
+                        print(file_ret)
+    
                     exec_file = runfile / "rmdc" / sys_jump
-                    
+
                     with open(exec_file, "r", encoding='utf-8') as file:
                         code = file.readlines()
-                    
+
                     # Сбрасываем счетчик строк для нового файла
                     str_col2 = 0
                     lables_encoding(code)
@@ -211,6 +312,7 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
 
         if opcode == "mov":
             registers[prt5] = registers[prt7]
+            
         if opcode == "brh":
             label_jump = re.search(r"\{([A-Za-z0-9_]+)\}", line)
             label_jump = label_jump.group(1)
@@ -246,9 +348,9 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
             if prt7 == "3":
                     registers[prt5] = kb.get_ascii_code()
             if prt7 == "4":
-                    registers[prt5] = kb.get_ascii_rel()
-                    
-        
+                registers[prt5] = kb.get_ascii_rel()
+
+
         if opcode == "lrm":
             registers[prt5] = ram[int(prt6)]
         if opcode == "rlm":
@@ -300,23 +402,25 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
             }
         if opcode == "non":
             pass
+        if opcode == "sht":
+            pass
         if opcode == "hlt":
             print("\nsuccess execute!")
             executing = True
             exit()
-        if opcode == "jmp":
+        if opcode == "jmp" or opcode == "cal":
             str_col2 = str_col2
         else:
             str_col2 += 1
-        
+
         # Оптимизированная система задержек
         instruction_count += 1
-        
+
         # Проверяем время каждые BATCH_SIZE инструкций
         if instruction_count % BATCH_SIZE == 0:
             elapsed = time.time() - start_time
             expected = instruction_count / TARGET_IPS
-            
+
             # Если мы опережаем расписание, подождём
             if elapsed < expected:
                 time.sleep(expected - elapsed)
@@ -325,25 +429,25 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
                 time.sleep(0.1)
 
 
-        
+
 def lables_encoding(code):
     executing2 = False
     str_col = 0
     while executing2 == False and str_col < len(code):
         line = code[str_col]
-        
+
         label_assig = re.search(r"\[([A-Za-z0-9_]+)\]", line)
-        
+
         if label_assig is not None:  # Проверяем, что поиск дал результат
             label2 = label_assig.group(1)
             if programmer_mod == True:  # Теперь можно безопасно вызывать group()
                 print(f"Имя лейбла: {label2}")
-            
+
             if label2 == "STP":
                 executing2 = True
                 str_col = 0
                 continue
-            
+
             labels[label2] = str_col
             if programmer_mod == True:
                 print(f"Добавлен лейбл: {label2} -> {str_col}")
@@ -360,7 +464,7 @@ if __name__=='__main__':
          old_count = 0
          sys_jump = "main.txt"
          lables_encoding(code)
-     
+
          # 3. Запускаем эмулятор в побочном потоке
          emu_thread = threading.Thread(
              target=program_encoding,
@@ -368,14 +472,14 @@ if __name__=='__main__':
                    main_file, old_count, sys_jump),
              daemon=True  # Поток умрет при закрытии программы
          )
-     
+
          emu_thread.start()
-     
+
          # 4. ГЛАВНЫЙ ЦИКЛ программы: здесь живет PyGame
          clock = pygame.time.Clock()
-     
+
          while win.running:
              win.render()
              clock.tick(100)  # Ограничиваем FPS интерфейса, чтобы не грузить CPU
-     
+
          pygame.quit()

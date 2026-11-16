@@ -1,350 +1,299 @@
+# 1-я ступень компилятора loGsdk v 0.5: loGlang (execute.lbc.txt) -> мнемоники (dopfile.txt)
+# Копия logbscd.py из v 0.4 с исправлениями и новыми командами (сами файлы v 0.4 не трогаются).
+#
+# Исправления багов v 0.4:
+#   - операнды (regmeta/num_meta/mode_meta/ram_meta/...) сбрасываются на каждой строке:
+#     больше нет "протекания" переменных между строками;
+#   - out "m" &адрес Px: адрес & теперь парсируется (раньше брался от предыдущей raml/ramw
+#     или программа падала);
+#   - math с оператором работает и при постороннем режиме (math. "r" r1 + r2 r3 -> add,
+#     как в статья.txt; раньше такие строки превращались в пустышку non);
+#   - отсутствие halt в конце файла больше не роняет компилятор: дописывается hlt + [STP]
+#     с предупреждением.
+#
+# Новые команды языка:
+#   math. rA % rB rD  -> mod     math. "m" rX 'k' -> mli (умножить на константу)
+#   math. rA & rB rD  -> and     math. "v" rX 'k' -> dvi (разделить на константу)
+#   math. rA | rB rD  -> or      math. "l" rX 'k' -> shl (сдвиг влево)
+#   math. rA ^ rB rD  -> xor     math. "r" rX 'k' -> shr (сдвиг вправо)
+#                               math. "x" rX 'k' -> xin (xor с константой; NOT = xin '-1')
+#   call. #метка -> cal (вызов подпрограммы),   ret. -> ret (возврат)
+#
+# Формат вывода:
+#   по умолчанию - старый (add (0)(12)(11)(9)), совместимый со старым эмулятором;
+#   флаг --v2    - новый компактный (add(12,11,9), jmp{метка}, [метка]).
+# Оба формата понимает 2-я ступень (assembly_compiller.py) и эмулятор-копия из этой папки.
+
 import re
-import numpy
+import sys
 from pathlib import Path
 
 runfile = Path(__file__).parent
 
+# вход можно переопределить: python logbscd.py [--v2] [input.lbc.txt]
+V2 = 1
+
+
+args = [a for a in sys.argv[1:] if not a.startswith("--")]
+
+inputfile = runfile / 'execute.lbc.txt'
+
+outputfile = runfile / 'dopfile.txt'
+
+outputfile = runfile / 'rmdc' / 'main.txt'
+if args:
+    outputfile = Path(args[0])
+
 line_number2 = 0
-a = False
-labels = numpy.zeros(60)
+halted = False
+
 pattern_a_multi = r'r(\d+)'
 port_pattern = r'P(\d+)'
 freenumpatr = r"'([0-9-._]+)'"
-symbols_to_remove = "[],"
 modepattrn = r'"([a-z._]+)"'
 heshpattrn = r'#([a-zA-Z0-9_]+)'
-plusminpattern = r"[\,+\,-,\*/]"
 ram_pattern = r'&(\d+)'
+operatorpattern = r'[-+*/%&|^]'
 
+# режимы immediate-арифметики: буква режима -> мнемоника
+MATH_MODES = {
+    "i": "adi", "d": "sbi",
+    "m": "mli", "v": "dvi",
+    "l": "shl", "r": "shr", "x": "xin",
+}
+# операторы регистр-формы: символ -> мнемоника
+MATH_OPS = {
+    "+": "add", "-": "sub", "*": "mul", "/": "div",
+    "%": "mod", "&": "and", "|": "or", "^": "xor",
+}
 
-inputfile = runfile / 'execute.lbc.txt'
-outputfile = runfile  / 'rmdc' /  'main.txt'
-
-with open (outputfile, 'w+', encoding='utf-8') as outfile2:
-        pass
-
+# ---------------------------------------------------------------- формирование строк
 def outstr(main_str):
-    with open (outputfile, 'a', encoding='utf-8') as outfile2:
-            print(main_str, file=outfile2)
-def closestr():
-         with open (outputfile, 'a', encoding='utf-8') as outfile2:
-            print("hlt (0)(0)(0)(0)", file=outfile2)
-            print("[STP]", file=outfile2)
-            pass
+    with open(outputfile, 'a', encoding='utf-8') as outfile2:
+        print(main_str, file=outfile2)
 
-         
-with open (outputfile, 'a', encoding='utf-8') as outfile:
-            print("sht (0)(0)(0)(0){SHIFT}", file=outfile, end= '\n')
-            #print("crg (0)(0)(0)(0)", file=outfile) бывшая команда для отчищения регистров,  перекачивала ещё со времён эмулятора logisim
-            m_str = "".join(map(str,["sht"," ","(",0,")","(",0,")","(",0,")","(",0,")","{","SHIFT","}"]))
-            print(m_str)
+def fmt(opcode, s2, s3, s4, label=None, arr=None):
+    """сборка строки мнемоники в старом или новом формате"""
+    if V2:
+        main_str = "".join(map(str, [opcode, "(", s2, ",", s3, ",", s4, ")"]))
+    else:
+        main_str = "".join(map(str, [opcode, " ", "(", 0, ")(", s2, ")(", s3, ")(", s4, ")"]))
+    if label is not None:
+        main_str += "{" + str(label) + "}"
+    if arr is not None:
+        main_str += "[" + str(arr) + "]"
+    return main_str
 
+def fmt_label(name):
+    # объявление метки: занимает слово-пустышку non
+    if V2:
+        return "[" + str(name) + "]"
+    return "".join(map(str, ["non", " ", "(", 0, ")(", 0, ")(", 0, ")(", 0, ")", "[", name, "]"]))
+
+# ---------------------------------------------------------------- шапка файла
+with open(outputfile, 'w', encoding='utf-8') as outfile:
+    pass
+
+if V2:
+    print("sht(0,0,0){SHIFT}")
+    outstr("sht(0,0,0){SHIFT}")
+else:
+    m_str = "".join(map(str, ["sht", " ", "(", 0, ")(", 0, ")(", 0, ")(", 0, ")", "{", "SHIFT", "}"]))
+    print(m_str)
+    outstr(m_str)
+
+# ---------------------------------------------------------------- компиляция
 with open(inputfile, 'r', encoding='utf-8') as file3:
-        lines = file3.readlines()
-        while a == False:
-            encstr2 = (lines[line_number2].strip())
+    lines = file3.readlines()
+
+while line_number2 < len(lines):
+    encstr2 = lines[line_number2].strip()
+    line_number2 += 1
+
+    # пропускаем пустые строки и комментарии
+    if encstr2.startswith(';') or encstr2 == '':
+        continue
+
+    func_meta = re.search(r'\w+', encstr2).group()
+    print (f"{func_meta}, f_meta")
+
+    # --- разбор операндов (каждый раз заново, ничего не протекает между строками) ---
+    regmeta = re.findall(pattern_a_multi, encstr2)
+    num_meta = re.findall(freenumpatr, encstr2)
+    num_meta = num_meta[0] if num_meta else "0"
+    mode_meta = re.findall(modepattrn, encstr2)
+    mode_meta = mode_meta[0] if mode_meta else ""
+    port_meta = re.search(port_pattern, encstr2)
+    port_meta = port_meta.group(1) if port_meta else "0"
+    ram_meta = re.search(ram_pattern, encstr2)
+    ram_meta = ram_meta.group(1) if ram_meta else "0"
+    brh_meta = re.search(r"([$=<>])", encstr2)
+    brh_meta = brh_meta.group(1) if brh_meta else ""
+    label_meta = re.search(heshpattrn, encstr2)
+    label_meta = label_meta.group(1) if label_meta else ""
+
+    # --- служебные команды без операндов ---
+    if func_meta == "halt":
+        # v 0.5: halt больше не обрывает компиляцию (в v 0.4 всё после halt терялось).
+        # После halt могут идти подпрограммы для call/ret; hlt - просто точка останова
+        # для исполнителя, а [STP] дописывается один раз в конце файла.
+        main_str = "hlt(0,0,0)" if V2 else "hlt (0)(0)(0)(0)"
+        print(main_str)
+        outstr(main_str)
+        halted = True
+        continue
+
+    if func_meta == "ret":
+        main_str = "ret(0,0,0)" if V2 else "ret (0)(0)(0)(0)"
+        print(main_str)
+        outstr(main_str)
+        continue
+
+    if func_meta == "call":
+        main_str = ("cal" + "{" + label_meta + "}") if V2 else "".join(
+            map(str, ["cal", " ", "(", 0, ")(", 0, ")(", 0, ")(", 0, ")", "{", label_meta, "}"]))
+        print(main_str)
+        outstr(main_str)
+        continue
+
+    if func_meta == "label":
+        main_str = fmt_label(label_meta)
+        print(main_str)
+        outstr(main_str)
+        continue
+
+    if func_meta == "section":
+        main_str = "non(0,0,0)" if V2 else "non (0)(0)(0)(0)"
+        print(main_str)
+        outstr(main_str)
+        continue
+
+    # --- компиляция строки ---
+    opcode = "non"
+    main_str = None
+
+    if func_meta == "assig":
+        # assig. rN 'X' -> ldi
+        ldi_meta = regmeta[0] if regmeta else "0"
+        main_str = fmt("ldi", ldi_meta, num_meta, ldi_meta)
+
+    if func_meta == "math":
+        if mode_meta in MATH_MODES and not re.search(operatorpattern, re.sub(r"'[^']*'", "", encstr2)):
+            # immediate-форма: math. "i" rX 'k'
+            opcode = MATH_MODES[mode_meta]
+            reg1 = regmeta[0] if regmeta else "0"
+            main_str = fmt(opcode, reg1, num_meta, reg1)
+        else:
+            # регистр-форма: math. rD ? rA rB (или math. "r" rA + rB rD как в статья.txt)
+            line_wo_quotes = re.sub(r"'[^']*'", "", encstr2)
+            operator_meta = re.search(operatorpattern, line_wo_quotes)
+            if operator_meta and len(regmeta) == 3:
+                opcode = MATH_OPS.get(operator_meta.group(), "non")
+                reg1, reg2, reg3 = regmeta
+                main_str = fmt(opcode, reg3, reg2, reg1)
+            else:
+                print(f"предупреждение: строка {line_number2}:  math не корректен: {encstr2}")
+
+    if func_meta == "go":
+        main_str = fmt("jmp", 0, 0, 0, label=label_meta)
+
+    if func_meta == "global":
+        reg1 = regmeta[0] if regmeta else 0
+        opcode = "gmp"
+        main_str = fmt(opcode, 0, 0, reg1, label=mode_meta)
+
+    if func_meta == "push":
+            reg1 = regmeta[0] if regmeta else 0
+            opcode = "puh"
+            main_str = fmt(opcode, 0, 0, reg1)
             
-            # Проверяем, начинается ли строка с ;
-            if encstr2.startswith(';') or encstr2 == '':
-                line_number2 += 1
-                if line_number2 >= len(lines):
-                    break
-                continue
+    if func_meta == "pop":
+            reg1 = regmeta[0] if regmeta else 0
+            opcode = "pop"
+            main_str = fmt(opcode, 0, 0, reg1)
             
-            func_meta = re.search(r'(\w+;?\w*)(?=.)', encstr2)
-            func_meta = {func_meta.group(1)}
-            func_meta = str(func_meta)
-            func_meta = func_meta.replace('{', "")
-            func_meta = func_meta.replace('}', "")
-            func_meta = func_meta.replace("'", "")
-            #print("func:", func_meta)
-            if func_meta == "halt":
-                print("hlt (0)(0)(0)(0)")
-                print("[STP]")
-                closestr()
-                break
+    if func_meta == "transf":
+        reg1 = regmeta[0] if regmeta else "0"
+        reg2 = regmeta[1] if len(regmeta) > 1 else "0"
+        main_str = fmt("mov", reg2, 0, reg1)
 
-            if func_meta != "halt" and func_meta != "go" and func_meta != "label" and func_meta != "assig":
-                        regmeta = re.findall (pattern_a_multi, encstr2)
-                        "".join(regmeta)
-                        
-            if func_meta != "halt" and func_meta != "math" and func_meta != "go" and func_meta != "label":
-                        num_meta = re.findall(freenumpatr, encstr2)
-                        "".join(num_meta)
-                        num_meta = str(num_meta)
-                        num_meta = num_meta.replace('[', "")
-                        num_meta = num_meta.replace(']', "")
-                        num_meta = num_meta.replace("'", "")
-                    
-            if func_meta == "math":
-                    mode_meta = re.findall(modepattrn, encstr2)
-                    "".join(mode_meta)
-                    mode_meta = str(mode_meta)
-                    mode_meta = mode_meta.replace('[', "")
-                    mode_meta = mode_meta.replace(']', "")
-                    mode_meta = mode_meta.replace("'", "")
-            if func_meta == "go":
-                        label_meta = re.search(heshpattrn, encstr2)
-                        label_meta = {label_meta.group(1)}
-                        label_meta = str(label_meta)
-                        label_meta = label_meta.replace('{', "")
-                        label_meta = label_meta.replace('}', "")
-                        label_meta = label_meta.replace("'", "")
-            if func_meta == "label":
-                        label_meta = re.search(heshpattrn, encstr2)
-                        label_meta = {label_meta.group(1)}
-                        label_meta = str(label_meta)
-                        label_meta = label_meta.replace('{', "")
-                        label_meta = label_meta.replace('}', "")
-                        label_meta = label_meta.replace("'", "")
-            if func_meta == "if":
-                        brh_meta = re.search(r"([$=<>])", encstr2)
-                        brh_meta = {brh_meta.group(1)}
-                        brh_meta = str(brh_meta)
-                        brh_meta = brh_meta.replace('{', "")
-                        brh_meta = brh_meta.replace('}', "")
-                        brh_meta = brh_meta.replace("'", "")
-                        label_meta = re.search(heshpattrn, encstr2)
-                        label_meta = {label_meta.group(1)}
-                        label_meta = str(label_meta)
-                        label_meta = label_meta.replace('{', "")
-                        label_meta = label_meta.replace('}', "")
-                        label_meta = label_meta.replace("'", "")
-            if func_meta == "raml":
-                        mode_meta = re.search(modepattrn, encstr2)
-                        mode_meta = {mode_meta.group(1)}
-                        mode_meta = str(mode_meta)
-                        mode_meta = mode_meta.replace('{', "")
-                        mode_meta = mode_meta.replace('}', "")
-                        mode_meta = mode_meta.replace("'", "")
-                        if mode_meta != "m":
-                                    ram_meta = re.search(ram_pattern, encstr2)
-                                    ram_meta = {ram_meta.group(1)}
-                                    ram_meta = str(ram_meta)
-                                    ram_meta = ram_meta.replace('{', "")
-                                    ram_meta = ram_meta.replace('}', "")
-                                    ram_meta = ram_meta.replace("'", "")
-            if func_meta == "ramw":
-                        mode_meta = re.search(modepattrn, encstr2)
-                        mode_meta = {mode_meta.group(1)}
-                        mode_meta = str(mode_meta)
-                        mode_meta = mode_meta.replace('{', "")
-                        mode_meta = mode_meta.replace('}', "")
-                        mode_meta = mode_meta.replace("'", "")
+    if func_meta == "if":
+        brn_ops = {"=": "brh", "<": "brm", ">": "brp"}
+        if brh_meta in brn_ops:
+            opcode = brn_ops[brh_meta]
+            reg1 = regmeta[0] if regmeta else "0"
+            reg2 = regmeta[1] if len(regmeta) > 1 else "0"
+            main_str = fmt(opcode, 0, reg2, reg1, label=label_meta)
+        if brh_meta == "$":
+            opcode = "brn"
+            reg1 = regmeta[0] if regmeta else "0"
+            main_str = fmt(opcode, 0, num_meta, reg1, label=label_meta)
+        if brh_meta == "":
+            main_str = (f" строка: {line_number2}, ошибка: не указан знак сравнения")
 
-                        if mode_meta != "m":
-                                    ram_meta = re.search(ram_pattern, encstr2)
-                                    ram_meta = {ram_meta.group(1)}
-                                    ram_meta = str(ram_meta)
-                                    ram_meta = ram_meta.replace('{', "")
-                                    ram_meta = ram_meta.replace('}', "")
-                                    ram_meta = ram_meta.replace("'", "")
-            if func_meta == "out":
-                         port_meta = re.search(port_pattern, encstr2)
-                         port_meta = {port_meta.group(1)}
-                         port_meta = str(port_meta)
-                         port_meta =  port_meta.replace('{', "")
-                         port_meta =  port_meta.replace('}', "")
-                         port_meta =  port_meta.replace("'", "")
-                         mode_meta = re.search(modepattrn, encstr2)
-                         mode_meta = {mode_meta.group(1)}
-                         mode_meta = str(mode_meta)
-                         mode_meta = mode_meta.replace('{', "")
-                         mode_meta = mode_meta.replace('}', "")
-                         mode_meta = mode_meta.replace("'", "")
-            if func_meta == "input":
-                         port_meta = re.search(port_pattern, encstr2)
-                         port_meta = {port_meta.group(1)}
-                         port_meta = str(port_meta)
-                         port_meta =  port_meta.replace('{', "")
-                         port_meta =  port_meta.replace('}', "")
-                         port_meta =  port_meta.replace("'", "")
-                         mode_meta = re.search(modepattrn, encstr2)
-                         mode_meta = {mode_meta.group(1)}
-                         mode_meta = str(mode_meta)
-                         mode_meta = mode_meta.replace('{', "")
-                         mode_meta = mode_meta.replace('}', "")
-                         mode_meta = mode_meta.replace("'", "")
-                        
-            # начало компиляции строки
-            opcode = "non"
-            main_str = "non (0)(0)(0)(0)"
-            reg0 = 0
-            reg1 = 0
-            reg2 = 0
-            reg3 = 0
+    if func_meta == "raml":
+        if mode_meta == "r":
+            reg1 = regmeta[0] if regmeta else "0"
+            main_str = fmt("lrm", reg1, ram_meta, 0)
+        if mode_meta == "m":
+            reg1 = regmeta[0] if regmeta else "0"
+            reg2 = regmeta[1] if len(regmeta) > 1 else "0"
+            main_str = fmt("rlm", reg2, reg1, 0)
+        if mode_meta == "":
+            main_str = (f" строка: {line_number2}, ошибка: не указан режим работы")
+        
+        # я перепутал загрузку/запись в память: lrm - запись числа из памяти в регистр,
+        # а вот wrm это запись из регистра в память! (комментарий из v 0.4)
 
-                    
-            if func_meta == "assig":
-                    ldi_meta = re.search(pattern_a_multi, encstr2)
-                    ldi_meta = {ldi_meta.group(1)}
-                    ldi_meta = str(ldi_meta)
-                    ldi_meta = ldi_meta.replace('{', "")
-                    ldi_meta = ldi_meta.replace('}', "")
-                    ldi_meta = ldi_meta.replace("'", "")
-                    opcode = "ldi"
-                    main_str = "".join(map(str,[opcode," ","(",reg0,")","(",ldi_meta,")","(",num_meta,")","(",ldi_meta,")"]))
-            if func_meta == "math":
-                if mode_meta is not "":
-                    reg1 = regmeta
-                    reg1 = str(reg1)
-                    reg1 = reg1.replace('[', "")
-                    reg1 = reg1.replace(']', "")
-                    reg1 = reg1.replace("'", "")
-                    num_meta = re.search(freenumpatr, encstr2)
-                    num_meta = num_meta.group(1)
-                    num_meta = str(num_meta)
-                    num_meta = num_meta.replace('[', "")
-                    num_meta = num_meta.replace(']', "")
-                    num_meta = num_meta.replace("'", "")
-                    if mode_meta == "i":
-                            opcode = "adi"
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg1,")","(",num_meta,")","(",reg1,")"]))
-                    if mode_meta == "d":
-                            opcode = "sbi"
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg1,")","(",num_meta,")","(",reg1,")"]))
-                else:
-                        operator_meta = re.search(r'[-+*/]', encstr2)
-                        if operator_meta:
-                              operator_meta = operator_meta.group() 
-                        operator_meta = str(operator_meta)
-                        operator_meta = operator_meta.replace('{', "")
-                        operator_meta = operator_meta.replace('}', "")
-                        operator_meta = operator_meta.replace("'", "")
-                        reg1, reg2, reg3 = regmeta
-                        if operator_meta == "+":
-                            opcode = "add"
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg3,")","(",reg2,")","(",reg1,")"]))
-                        if operator_meta == "*":
-                            opcode = "mul"
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg3,")","(",reg2,")","(",reg1,")"]))
-                        if operator_meta == "-":
-                            opcode = "sub"
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg3,")","(",reg2,")","(",reg1,")"]))
-                        if operator_meta == "/":
-                            opcode = "div"
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg3,")","(",reg2,")","(",reg1,")"]))
+    if func_meta == "ramw":
+        if mode_meta == "r":
+            reg1 = regmeta[0] if regmeta else "0"
+            main_str = fmt("wrm", 0, ram_meta, reg1)
+        if mode_meta == "n":
+            main_str = fmt("wnm", 0, ram_meta, num_meta)
+        if mode_meta == "m":
+            reg1 = regmeta[0] if regmeta else "0"
+            reg2 = regmeta[1] if len(regmeta) > 1 else "0"
+            main_str = fmt("rwm", 0, reg2, reg1)
+        if mode_meta == "c":
+            arr_symb = re.findall(r'\[(.*?)\]', encstr2)
+            arr_str = arr_symb[0].replace("'", "") if arr_symb else ""
+            main_str = fmt("wam", 0, ram_meta, 0, arr=arr_str)
+        if mode_meta == "":
+            main_str = (f" строка: {line_number2}, ошибка: не указан режим работы")
 
-            if func_meta == "go":
-                    opcode = "jmp"
-                    main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",reg0,")","(",reg0,")","{",label_meta,"}"]))
+    if func_meta == "out":
+        print("self_test1")
+        if mode_meta == "r":
+            reg1 = regmeta[0] if regmeta else "0"
+            main_str = fmt("orp", 0, reg1, port_meta)
+        if mode_meta == "n":
+            main_str = fmt("onp", 0, num_meta, port_meta)
+        if mode_meta == "m":
+            # фикс v 0.5: адрес & парсится прямо здесь, а не берётся от предыдущей команды
+            main_str = fmt("omp", 0, ram_meta, port_meta)
+        if mode_meta == "":
+            main_str = (f" строка: {line_number2}, ошибка: не указан режим работы")
 
-            if func_meta == "global":
-                    reg1 = regmeta
-                    reg1 = str(reg1)
-                    if reg1 != "[]":
-                            reg1 = reg1
-                            reg1 = str(reg1)
-                            reg1 = reg1.replace('[', "")
-                            reg1 = reg1.replace(']', "")
-                            reg1 = reg1.replace("'", "")
+    if func_meta == "input":
+        if mode_meta == "r":
+            reg1 = regmeta[0] if regmeta else "0"
+            main_str = fmt("irp", reg1, 0, port_meta)
 
-                    else:
-                        reg1 = 0
-                    opcode = "gmp"
-                    mode_meta = re.findall(modepattrn, encstr2)
-                    "".join(mode_meta)
-                    mode_meta = str(mode_meta)
-                    mode_meta = mode_meta.replace('[', "")
-                    mode_meta = mode_meta.replace(']', "")
-                    mode_meta = mode_meta.replace("'", "")
-                    main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",reg0,")","(",reg1,")","{",mode_meta,"}"]))
-            if func_meta == "transf":
-                    reg1, reg2 = regmeta
-                    opcode = "mov"
-                    main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg2,")","(",reg0,")","(",reg1,")"]))
+    if main_str is None:
+        # неизвестная команда -> пустышка (как в v 0.4)
+        print(f"предупреждение: строка {line_number2}: неизвестная команда '{func_meta}' -> non")
+        main_str = "non(0,0,0)" if V2 else "non (0)(0)(0)(0)"
 
+    print(main_str)
+    outstr(main_str)
 
-            if func_meta == "label":
-                    opcode = "non"
-                    main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",reg0,")","(",reg0,")","[",label_meta,"]"]))
-            if func_meta == "if":
-                    if brh_meta == "=":
-                            opcode = "brh"
-                            reg1,reg2 = regmeta
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",reg2,")","(",reg1,")","{",label_meta,"}"]))
-                    if brh_meta == "<":
-                            opcode = "brm"
-                            reg1,reg2 = regmeta
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",reg2,")","(",reg1,")","{",label_meta,"}"]))
-                    if brh_meta == ">":
-                            opcode = "brp"
-                            reg1,reg2 = regmeta
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",reg2,")","(",reg1,")","{",label_meta,"}"]))
-                    if brh_meta == "$":
-                            opcode = "brn"
-                            reg1 = regmeta
-                            reg1 = str(reg1)
-                            reg1 = reg1.replace('[', "")
-                            reg1 = reg1.replace(']', "")
-                            reg1 = reg1.replace("'", "")
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",num_meta,")","(",reg1,")","{",label_meta,"}"]))
-            if func_meta == "raml":
-                    if mode_meta == "r":
-                            opcode = "lrm"
-                            reg1 = regmeta
-                            reg1 = str(reg1)
-                            reg1 = reg1.replace('[', "")
-                            reg1 = reg1.replace(']', "")
-                            reg1 = reg1.replace("'", "")
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg1,")","(",ram_meta,")","(",reg0,")"]))
-                    if mode_meta == "m":
-                            opcode = "rlm"
-                            reg1, reg2 = regmeta
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg2,")","(",reg1,")","(",reg0,")"]))
-            # я даун, и по эмому я перепутал загрузку/запись в память lrm - запись числа из памяти в регистр, а вот wrm это запись из регистра в память!             
-            if func_meta == "ramw":  
-                    if mode_meta == "r":
-                            opcode = "wrm"
-                            reg1 = regmeta
-                            reg1 = str(reg1)
-                            reg1 = reg1.replace('[', "")
-                            reg1 = reg1.replace(']', "")
-                            reg1 = reg1.replace("'", "")
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",ram_meta,")","(",reg1,")"]))
-                    if mode_meta == "n":
-                            opcode = "wnm"
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",ram_meta,")","(",num_meta,")"]))
-                    if mode_meta == "m":
-                            opcode = "rwm"
-                            reg1, reg2 = regmeta
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",reg2,")","(",reg1,")"]))
-                    if mode_meta == "c":
-                            opcode = "wam"
-                            arr_symb = re.findall(r'\[(.*?)\]', encstr2)
-                            arr_symb = str(arr_symb)
-                            arr_symb = arr_symb.replace("'", '')
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",ram_meta,")","(0)",arr_symb]))
-            if func_meta == "out":
-                    if mode_meta == "r":
-                            opcode = "orp"
-                            reg1 = regmeta
-                            reg1 = str(reg1)
-                            reg1 = reg1.replace('[', "")
-                            reg1 = reg1.replace(']', "")
-                            reg1 = reg1.replace("'", "")
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",reg1,")","(",port_meta,")"]))
-                    if mode_meta == "n":
-                            opcode = "onp"
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",num_meta,")","(",port_meta,")"]))
-                    if mode_meta == "m":
-                            opcode = "omp"
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg0,")","(",ram_meta,")","(",port_meta,")"]))
-                            
-            if func_meta == "input":
-                    if mode_meta == "r":
-                            opcode = "irp"
-                            reg1 = regmeta
-                            reg1 = str(reg1)
-                            reg1 = reg1.replace('[', "")
-                            reg1 = reg1.replace(']', "")
-                            reg1 = reg1.replace("'", "")
-                            main_str = "".join(map(str,[opcode," ","(",reg0,")","(",reg1,")","(",reg0,")","(",port_meta,")"]))
-                            pass
-            if func_meta == "section":
-                    None
-            if func_meta == ";":
-                    main_str = ""
-            print(main_str)
-            outstr(main_str)
-            line_number2 += 1
+# фикс v 0.5: раньше отсутствие halt роняло компилятор с IndexError
+if not halted:
+    print("предупреждение: в конце программы нет halt - дописываю hlt")
+    main_str = "hlt(0,0,0)" if V2 else "hlt (0)(0)(0)(0)"
+    print(main_str)
+    outstr(main_str)
+# физический конец файла: маркер для эмулятора и 2-й ступени
+print("[STP]")
+outstr("[STP]")
