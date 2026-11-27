@@ -144,14 +144,15 @@ while line_number2 < len(lines):
         continue
 
     if func_meta == "ret":
-        main_str = "ret(0,0,0)" if V2 else "ret (0)(0)(0)(0)"
+        call_mt = regmeta[0] if regmeta else "0"
+        main_str = f"ret(0,0,{call_mt})" if V2 else f"ret (0)(0)(0)({call_mt})"
         print(main_str)
         outstr(main_str)
         continue
 
     if func_meta == "call":
-        main_str = ("cal" + "{" + label_meta + "}") if V2 else "".join(
-            map(str, ["cal", " ", "(", 0, ")(", 0, ")(", 0, ")(", 0, ")", "{", label_meta, "}"]))
+        call_mt = regmeta[0] if regmeta else "0"
+        main_str = fmt("cal", 0, 0, call_mt ,label_meta)
         print(main_str)
         outstr(main_str)
         continue

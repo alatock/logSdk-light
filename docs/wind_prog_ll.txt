@@ -1,0 +1,55 @@
+label #main
+
+assig r14 '4' #wdth
+assig r15 '4' #hgth
+ramw "n" '6' &30
+ramw "r" r14 &8000
+ramw "r" r15 &8001
+
+
+label #loop
+    input "r" r4 P4
+
+    if r4 $ '115' #x_add
+
+    if r4 $ '100' #y_add
+
+    if r4 $ '119' #x_dec
+
+    if r4 $ '97' #y_dec
+
+    assig r4 '0'
+go #loop
+
+label #x_add
+    math "i" r14 '1'
+    ramw "r" r14 &8000
+    raml "r" r9 &30
+    out "n" '6' P3
+    global "addr" r9
+    go #loop
+
+label #x_dec
+    math "d" r14 '1'
+    ramw "r" r14 &8000
+    raml "r" r9 &30
+    out "n" '6' P3
+    global "addr" r9
+    go #loop
+
+label #y_dec
+    math "d" r15 '1'
+    ramw "r" r15 &8001
+    raml "r" r9 &30
+    out "n" '6' P3
+    global "addr" r9
+    go #loop
+
+label #y_add
+    math "i" r15 '1'
+    ramw "r" r15 &8001
+    raml "r" r9 &30
+    out "n" '6' P3
+    global "addr" r9
+    go #loop
+

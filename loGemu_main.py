@@ -248,6 +248,7 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
                 continue
             stack_pointer -= 1
             registers[prt7] = num_stack[str(stack_pointer)]
+            num_stack[str(stack_pointer)] = 0
 
         
         if opcode == "jmp":
@@ -257,6 +258,15 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
             str_col2 = labels[label_jump]
             pass
 
+        if opcode == "cal":
+            label_jump = re.search(r"\{([A-Za-z0-9_]+)\}", line)
+            label_jump = label_jump.group(1)
+            label_jump = str(label_jump)
+            registers[prt7] = str_col2
+            str_col2 = labels[label_jump]
+        if opcode == "ret":
+            str_col2 = registers[prt7]    
+            
         if opcode == "gmp":
             sh_jump = re.search(r"\{([A-Za-z0-9._]+)\}", line)
             sh_jump = str(sh_jump.group(1))
