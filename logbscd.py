@@ -67,6 +67,19 @@ MATH_OPS = {
     "%": "mod", "&": "and", "|": "or", "^": "xor",
 }
 
+def strip_comment(line):
+    """Удаляет комментарий после ';' вне кавычек."""
+    in_quote = None
+    for idx, ch in enumerate(line):
+        if ch in ("'", '"'):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+        elif ch == ';' and in_quote is None:
+            return line[:idx]
+    return line
+
 # ---------------------------------------------------------------- формирование строк
 def outstr(main_str):
     with open(outputfile, 'a', encoding='utf-8') as outfile2:
@@ -107,11 +120,11 @@ with open(inputfile, 'r', encoding='utf-8') as file3:
     lines = file3.readlines()
 
 while line_number2 < len(lines):
-    encstr2 = lines[line_number2].strip()
+    encstr2 = strip_comment(lines[line_number2]).strip()
     line_number2 += 1
 
     # пропускаем пустые строки и комментарии
-    if encstr2.startswith(';') or encstr2 == '':
+    if encstr2 == '':
         continue
 
     func_meta = re.search(r'\w+', encstr2).group()
@@ -264,7 +277,6 @@ while line_number2 < len(lines):
             main_str = (f" строка: {line_number2}, ошибка: не указан режим работы")
 
     if func_meta == "out":
-        print("self_test1")
         if mode_meta == "r":
             reg1 = regmeta[0] if regmeta else "0"
             main_str = fmt("orp", 0, reg1, port_meta)

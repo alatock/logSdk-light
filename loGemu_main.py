@@ -274,6 +274,8 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
                 addr_jmp = registers[prt7]
                 file_ret = get_json(addr_jmp)
                 addr_flag = True
+            else:
+                addr_flag = False
             if sh_jump == "return":
                 if push_addr >= 0:
                     stack_frame = call_stack[push_addr]
@@ -315,6 +317,7 @@ def program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main
 
                     # Сбрасываем счетчик строк для нового файла
                     str_col2 = 0
+                    
                     lables_encoding(code)
                     program_encoding(code, registers, ram, x, y, charbuff, matrix, runfile, main_file, str_col2, sys_jump)
                 else:
